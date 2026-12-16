@@ -1,0 +1,26 @@
+source,diagnosis_original,diagnosis,benign_malignant,images,lesions
+bcn20000,Basal cell carcinoma,bcc,malignant,3676,1305
+bcn20000,Benign soft tissue proliferations - Vascular,vascular,benign,151,48
+bcn20000,Dermatofibroma,dermatofibroma,benign,168,54
+bcn20000,Melanoma metastasis,melanoma_metastasis,malignant,633,229
+bcn20000,"Melanoma, NOS",melanoma,malignant,4003,695
+bcn20000,Nevus,nevus,benign,5647,1704
+bcn20000,Scar,scar,benign,314,96
+bcn20000,Seborrheic keratosis,benign_keratosis,benign,1268,392
+bcn20000,Solar lentigo,benign_keratosis,benign,283,79
+bcn20000,Solar or actinic keratosis,actinic_keratosis,,1088,314
+bcn20000,"Squamous cell carcinoma, NOS",scc,malignant,559,161
+bcn20000,,,,1156,363
+ham10000,akiec,actinic_keratosis,,327,228
+ham10000,bcc,bcc,malignant,514,327
+ham10000,bkl,benign_keratosis,benign,1099,727
+ham10000,df,dermatofibroma,benign,115,73
+ham10000,mel,melanoma,malignant,1113,614
+ham10000,nv,nevus,benign,6705,5403
+ham10000,vasc,vascular,benign,142,98
+pad_ufes_20,ACK,actinic_keratosis,,730,644
+pad_ufes_20,BCC,bcc,malignant,845,652
+pad_ufes_20,MEL,melanoma,malignant,52,36
+pad_ufes_20,NEV,nevus,benign,244,216
+pad_ufes_20,SCC,scc,malignant,192,145
+pad_ufes_20,SEK,benign_keratosis,benign,235,198

@@ -1,0 +1,14 @@
+[
+  {
+    "group_ids": ["IL_3020075", "IL_5936692"],
+    "reason": "different lesions, same dust on the lens"
+  },
+  {
+    "group_ids": ["IL_4677410", "IL_2552268"],
+    "reason": "different lesions, same dust on the lens"
+  },
+  {
+    "group_ids": ["IL_7298952", "IL_3789114"],
+    "reason": "different lesions, same ruler"
+  }
+]

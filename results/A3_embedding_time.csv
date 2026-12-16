@@ -1,0 +1,7 @@
+model,source,images,seconds,images_per_second,file_mb
+dinov2,ham10000,10013,91.4,109.5,31.2
+dinov2,bcn20000,17790,129.9,136.9,55.5
+dinov2,pad_ufes_20,2271,52.5,43.3,7.1
+panderm,ham10000,10013,83.3,120.2,31.2
+panderm,bcn20000,17790,118.6,150.0,55.5
+panderm,pad_ufes_20,2271,50.6,44.8,7.1

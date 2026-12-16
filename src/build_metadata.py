@@ -10,6 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RAW_DIR = REPO_ROOT / "data" / "raw"
 OUTPUT_PATH = REPO_ROOT / "data" / "clean" / "metadata.parquet"
 LABEL_MAPPING_PATH = REPO_ROOT / "results" / "A2_label_mapping.csv"
+DUPLICATES_PATH = REPO_ROOT / "results" / "A1_exact_duplicates.csv"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 EXAMPLES_SHOWN = 10
 
@@ -31,10 +32,12 @@ COLUMNS = [
     "skin_type",
     "confirmation",
     "raw_path",
+    "exclude_reason",
 ]
 STRING_COLUMNS = [column for column in COLUMNS if column not in {"age", "skin_type"}]
 
 EXPECTED_ROWS = {"ham10000": 10015, "bcn20000": 18946, "pad_ufes_20": 2298}
+EXPECTED_EXCLUSIONS = {"no_diagnosis": 1156, "conflicting_labels": 24, "duplicate": 5, "used": 30074}
 IMAGE_DIRS = {
     "ham10000": RAW_DIR / "ham10000" / "extracted",
     "bcn20000": RAW_DIR / "bcn20000" / "images",
@@ -304,6 +307,43 @@ def check_lesions(table: pd.DataFrame) -> None:
     )
 
 
+def kept_copy(copies: pd.DataFrame) -> str:
+    """Return the image_id to keep: histopathology confirmed first, then the first image_id."""
+    return copies.assign(rank=copies["confirmation"].ne("histopathology")).sort_values(["rank", "image_id"])["image_id"].iloc[0]
+
+
+def duplicate_reasons(table: pd.DataFrame) -> dict[str, str]:
+    """Return the exclude reason of every exact duplicate copy that is not kept, keyed by image_id."""
+    copies = pd.read_csv(DUPLICATES_PATH)
+    copies["image_id"] = copies["file"].map(lambda name: Path(name).stem)
+    unknown = set(copies["image_id"]) - set(table["image_id"])
+    require(
+        not unknown,
+        f"{DUPLICATES_PATH.relative_to(REPO_ROOT).as_posix()}: files without a row in the table: {examples(unknown)}",
+    )
+    copies = copies.merge(table[["image_id", "diagnosis", "confirmation"]], on="image_id")
+
+    reasons: dict[str, str] = {}
+    for _, group in copies.groupby("md5"):
+        if group["diagnosis"].nunique(dropna=False) > 1:
+            reasons.update(dict.fromkeys(group["image_id"], "conflicting_labels"))
+        else:
+            kept = kept_copy(group)
+            reasons.update(dict.fromkeys(group.loc[group["image_id"] != kept, "image_id"], "duplicate"))
+    return reasons
+
+
+def exclude_reasons(table: pd.DataFrame) -> pd.Series:
+    # A missing diagnosis takes precedence over a duplicate reason.
+    no_diagnosis = pd.Series("no_diagnosis", index=table.index).where(table["diagnosis"].isna())
+    return no_diagnosis.fillna(table["image_id"].map(duplicate_reasons(table)))
+
+
+def check_exclusions(table: pd.DataFrame) -> None:
+    totals = table["exclude_reason"].fillna("used").value_counts().to_dict()
+    require(totals == EXPECTED_EXCLUSIONS, f"exclude_reason totals {totals}, expected {EXPECTED_EXCLUSIONS}")
+
+
 def build_table() -> pd.DataFrame:
     parts = []
     for source, load in LOADERS.items():
@@ -315,6 +355,8 @@ def build_table() -> pd.DataFrame:
     table = pd.concat(parts, ignore_index=True)
     check_unique_image_ids(table)
     check_lesions(table)
+    table = table.assign(exclude_reason=exclude_reasons(table))
+    check_exclusions(table)
     return table[COLUMNS].astype({column: "string" for column in STRING_COLUMNS})
 
 
@@ -326,8 +368,8 @@ def label_mapping(table: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def counts_by_source(table: pd.DataFrame, column: str) -> pd.DataFrame:
-    return pd.crosstab(table[column].astype(object).fillna("missing"), table["source"])
+def counts_by_source(table: pd.DataFrame, column: str, missing_label: str = "missing") -> pd.DataFrame:
+    return pd.crosstab(table[column].astype(object).fillna(missing_label), table["source"])
 
 
 def print_section(title: str, frame: pd.DataFrame) -> None:
@@ -341,6 +383,9 @@ def print_summary(table: pd.DataFrame) -> None:
     for column in ["benign_malignant", "diagnosis", "site", "confirmation"]:
         print_section(f"{column} per source", counts_by_source(table, column))
     print_section("Missing values", table.drop(columns="source").isna().groupby(table["source"]).sum().T)
+    print_section("exclude_reason per source", counts_by_source(table, "exclude_reason", missing_label="used"))
+    used = table[table["exclude_reason"].isna()]
+    print_section("benign_malignant per source, used images", counts_by_source(used, "benign_malignant"))
 
 
 def main() -> None:

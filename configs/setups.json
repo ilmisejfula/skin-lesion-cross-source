@@ -1,0 +1,32 @@
+[
+  {
+    "name": "ham",
+    "train_sources": ["ham10000"],
+    "test_sources": ["ham10000", "bcn20000", "pad_ufes_20"]
+  },
+  {
+    "name": "bcn",
+    "train_sources": ["bcn20000"],
+    "test_sources": ["ham10000", "bcn20000", "pad_ufes_20"]
+  },
+  {
+    "name": "pad",
+    "train_sources": ["pad_ufes_20"],
+    "test_sources": ["ham10000", "bcn20000", "pad_ufes_20"]
+  },
+  {
+    "name": "ham_bcn",
+    "train_sources": ["ham10000", "bcn20000"],
+    "test_sources": ["ham10000", "bcn20000", "pad_ufes_20"]
+  },
+  {
+    "name": "ham_pad",
+    "train_sources": ["ham10000", "pad_ufes_20"],
+    "test_sources": ["ham10000", "bcn20000", "pad_ufes_20"]
+  },
+  {
+    "name": "bcn_pad",
+    "train_sources": ["bcn20000", "pad_ufes_20"],
+    "test_sources": ["ham10000", "bcn20000", "pad_ufes_20"]
+  }
+]

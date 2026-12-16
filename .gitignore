@@ -221,3 +221,5 @@ cache/
 runs/
 qdrant_storage/
 .env
+
+handovers/

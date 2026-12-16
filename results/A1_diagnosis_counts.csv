@@ -1,0 +1,38 @@
+source,column,value,count
+ham10000,dx,nv,6705
+ham10000,dx,mel,1113
+ham10000,dx,bkl,1099
+ham10000,dx,bcc,514
+ham10000,dx,akiec,327
+ham10000,dx,vasc,142
+ham10000,dx,df,115
+ham10000,dx_type,histo,5340
+ham10000,dx_type,follow_up,3704
+ham10000,dx_type,consensus,902
+ham10000,dx_type,confocal,69
+bcn20000,metadata.clinical.diagnosis_1,Malignant,8871
+bcn20000,metadata.clinical.diagnosis_1,Benign,7831
+bcn20000,metadata.clinical.diagnosis_1,missing,1156
+bcn20000,metadata.clinical.diagnosis_1,Indeterminate,1088
+bcn20000,metadata.clinical.diagnosis_3,Nevus,5647
+bcn20000,metadata.clinical.diagnosis_3,"Melanoma, NOS",4003
+bcn20000,metadata.clinical.diagnosis_3,Basal cell carcinoma,3676
+bcn20000,metadata.clinical.diagnosis_3,missing,1307
+bcn20000,metadata.clinical.diagnosis_3,Seborrheic keratosis,1268
+bcn20000,metadata.clinical.diagnosis_3,Solar or actinic keratosis,1088
+bcn20000,metadata.clinical.diagnosis_3,Melanoma metastasis,633
+bcn20000,metadata.clinical.diagnosis_3,"Squamous cell carcinoma, NOS",559
+bcn20000,metadata.clinical.diagnosis_3,Scar,314
+bcn20000,metadata.clinical.diagnosis_3,Solar lentigo,283
+bcn20000,metadata.clinical.diagnosis_3,Dermatofibroma,168
+bcn20000,metadata.clinical.diagnosis_confirm_type,histopathology,14196
+bcn20000,metadata.clinical.diagnosis_confirm_type,missing,3506
+bcn20000,metadata.clinical.diagnosis_confirm_type,confocal microscopy with consensus dermoscopy,1244
+pad_ufes_20,diagnostic,BCC,845
+pad_ufes_20,diagnostic,ACK,730
+pad_ufes_20,diagnostic,NEV,244
+pad_ufes_20,diagnostic,SEK,235
+pad_ufes_20,diagnostic,SCC,192
+pad_ufes_20,diagnostic,MEL,52
+pad_ufes_20,biopsed,True,1342
+pad_ufes_20,biopsed,False,956

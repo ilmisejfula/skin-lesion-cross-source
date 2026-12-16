@@ -1,0 +1,4 @@
+source,files,formats,modes,width_min,width_median,width_max,height_min,height_median,height_max,top_sizes
+ham10000,10015,JPEG,RGB,600,600.0,600,450,450.0,450,600x450: 10015
+bcn20000,18946,JPEG,RGB,1024,1024.0,1024,1024,1024.0,1024,1024x1024: 18946
+pad_ufes_20,2298,PNG,"RGB, RGBA",147,779.5,3474,147,779.5,3476,750x750: 75; 640x640: 40; 1242x1242: 17; 1125x1125: 10; 433x433: 6

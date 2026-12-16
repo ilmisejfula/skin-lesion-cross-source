@@ -1,0 +1,5 @@
+source,before_exclusion,no_diagnosis,conflicting_labels,duplicate,used
+ham10000,10015,0,0,2,10013
+bcn20000,18946,1156,0,0,17790
+pad_ufes_20,2298,0,24,3,2271
+total,31259,1156,24,5,30074

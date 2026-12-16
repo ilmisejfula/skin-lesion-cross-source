@@ -1,0 +1,10 @@
+source,label,clinical_consensus,confocal,follow_up,histopathology,missing
+ham10000,actinic_keratosis,0,0,0,327,0
+ham10000,benign,902,69,3704,3384,0
+ham10000,malignant,0,0,0,1627,0
+bcn20000,actinic_keratosis,0,141,0,715,232
+bcn20000,benign,0,878,0,5101,1852
+bcn20000,malignant,0,157,0,7510,1204
+pad_ufes_20,actinic_keratosis,548,0,0,175,0
+pad_ufes_20,benign,403,0,0,74,0
+pad_ufes_20,malignant,0,0,0,1071,0

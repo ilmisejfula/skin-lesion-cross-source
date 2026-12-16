@@ -1,0 +1,10 @@
+source,label,images,dark_border_share
+ham10000,benign,8059,0.04764859163667949
+ham10000,malignant,1627,0.10141364474492932
+ham10000,actinic_keratosis,327,0.03669724770642202
+bcn20000,benign,7831,0.4234452815732346
+bcn20000,malignant,8871,0.5583361515049036
+bcn20000,actinic_keratosis,1088,0.6268382352941176
+pad_ufes_20,benign,477,0.0
+pad_ufes_20,malignant,1071,0.0
+pad_ufes_20,actinic_keratosis,723,0.0

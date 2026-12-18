@@ -1,0 +1,17 @@
+model,classifier,setting,train_images,fit_seconds,iterations,converged
+dinov2,logistic_regression,alpha=100000,2000,0.03152340000087861,14,True
+dinov2,logistic_regression,alpha=0.1,2000,0.2511153999948874,356,True
+dinov2,random_forest,"min_samples_leaf=1, max_features=0.01",2000,0.9288361000071745,,
+dinov2,random_forest,"min_samples_leaf=1, max_features=0.3",2000,10.172356600000057,,
+dinov2,logistic_regression,alpha=100000,4000,0.04381289999582805,14,True
+dinov2,logistic_regression,alpha=0.1,4000,0.22980159999860916,240,True
+dinov2,random_forest,"min_samples_leaf=1, max_features=0.01",4000,1.1858728999941377,,
+dinov2,random_forest,"min_samples_leaf=1, max_features=0.3",4000,26.77846529999806,,
+panderm,logistic_regression,alpha=100000,2000,0.022433800011640415,13,True
+panderm,logistic_regression,alpha=0.1,2000,0.33005319999938365,482,True
+panderm,random_forest,"min_samples_leaf=1, max_features=0.01",2000,0.9084651000011945,,
+panderm,random_forest,"min_samples_leaf=1, max_features=0.3",2000,9.107212500006426,,
+panderm,logistic_regression,alpha=100000,4000,0.042080700004589744,13,True
+panderm,logistic_regression,alpha=0.1,4000,0.440390199990361,540,True
+panderm,random_forest,"min_samples_leaf=1, max_features=0.01",4000,1.151566799991997,,
+panderm,random_forest,"min_samples_leaf=1, max_features=0.3",4000,22.85223189998942,,

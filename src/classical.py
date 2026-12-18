@@ -1,13 +1,18 @@
-"""Train classical benign versus malignant classifiers (RQ2) on the image embeddings: fit timing, class weight and tuning."""
+"""Train classical benign versus malignant classifiers (RQ2) on the image embeddings: timing, class weight, tuning
+and the final evaluation against the similar-case vote."""
 
 import argparse
 import json
+import platform
 import time
 import warnings
+from datetime import datetime
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pandas as pd
+import sklearn
 from scipy.stats import loguniform
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
@@ -34,6 +39,7 @@ SEED = 0
 LABELS = ["benign", "malignant"]
 POSITIVE_LABEL = "malignant"
 SPLITS = ["train", "val"]
+TEST_SPLIT = "test"
 THRESHOLD = 0.5
 MAX_ITER = 5000
 N_TREES = 500
@@ -79,13 +85,41 @@ NATURAL_LIMITS = {("max_features", 1.0)}
 SERIES_KEYS = ["features", "model", "classifier", "setup"]
 TRY_KEYS = ["round", *SERIES_KEYS, "try"]
 
+EVALUATION_SEEDS = [0, 1, 2, 3, 4]
+EVALUATION_SPLITS = {"val": SPLITS, TEST_SPLIT: [*SPLITS, TEST_SPLIT]}
+EVALUATION_DIRS = {"val": REPO_ROOT / "cache" / "A4_rehearsal", TEST_SPLIT: REPO_ROOT}
+SEEDS_FILE = "A4_test_seeds.csv"
+SUMMARY_FILE = "A4_test_summary.csv"
+VS_VOTE_FILE = "A4_test_vs_vote.csv"
+PREDICTIONS_FILE = "predictions.csv"
+CLASSIFIER_CODES = {LOGISTIC_REGRESSION: "LR", RANDOM_FOREST: "RF"}
+CHECKED_CONFIG = ["version", "settings", "seeds", "split", "n_trees"]
 
-def load_images() -> pd.DataFrame:
-    """Labelled train and val images that are used; test images are dropped first."""
+VOTE = "vote"
+MOST_COMMON_CLASS = "most_common_class"
+VOTE_K = 5
+VOTE_TOLERANCE = 1e-9
+VOTE_CHECKED = ["balanced_accuracy", "macro_f1", "sensitivity", "specificity", "roc_auc"]
+# Setups without pad_ufes_20 in training also predict all its loaded images, saved but not scored.
+EXTRA_SOURCE = "pad_ufes_20"
+EXTRA_SETUPS = ["ham", "bcn", "ham_bcn"]
+
+UNIT_COLUMNS = {"ham10000": "lesion_id", "bcn20000": "lesion_id", "pad_ufes_20": "patient_id"}
+N_DRAWS = 1000
+BOOTSTRAP_SEED = 0
+CI_PERCENTILES = [2.5, 97.5]
+METRICS = ["accuracy", "balanced_accuracy", "macro_f1", "sensitivity", "specificity", "roc_auc"]
+COUNTS = ["tn", "fp", "fn", "tp"]
+RESULT_KEYS = ["method", "features", "model", "setup", "test_source", "source_in_training"]
+
+
+def load_images(splits: list[str] = SPLITS) -> pd.DataFrame:
+    """Labelled used images of the given splits; test images are dropped first unless test is one of them."""
     table = pd.read_parquet(METADATA_PATH)
-    table = table[~table["split"].isin(["test"])]
+    if TEST_SPLIT not in splits:
+        table = table[~table["split"].isin([TEST_SPLIT])]
     images = table[
-        table["exclude_reason"].isna() & table["split"].isin(SPLITS) & table["benign_malignant"].isin(LABELS)
+        table["exclude_reason"].isna() & table["split"].isin(splits) & table["benign_malignant"].isin(LABELS)
     ]
     repeated = images.loc[images["image_id"].duplicated(keep=False), "image_id"].unique()
     require(len(repeated) == 0, f"image_id values that occur more than once: {examples(repeated)}")
@@ -139,22 +173,24 @@ def setup_rows(images: pd.DataFrame, setup: dict, split: str) -> np.ndarray:
     return np.flatnonzero((images["source"].isin(setup["train_sources"]) & (images["split"] == split)).to_numpy())
 
 
-def build_model(classifier: str, class_weight: str | None, settings: dict) -> LogisticRegression | RandomForestClassifier:
+def build_model(
+    classifier: str, class_weight: str | None, settings: dict, seed: int = SEED, n_trees: int = N_TREES
+) -> LogisticRegression | RandomForestClassifier:
     if classifier == LOGISTIC_REGRESSION:
         return LogisticRegression(
             l1_ratio=0.0,
             solver="lbfgs",
             max_iter=MAX_ITER,
             class_weight=class_weight,
-            random_state=SEED,
+            random_state=seed,
             **settings,
         )
     return RandomForestClassifier(
-        n_estimators=N_TREES,
+        n_estimators=n_trees,
         max_depth=None,
         class_weight=class_weight,
         n_jobs=-1,
-        random_state=SEED,
+        random_state=seed,
         **settings,
     )
 
@@ -172,14 +208,21 @@ def metadata_preprocessor(classifier: str, features: str) -> ColumnTransformer:
     return ColumnTransformer(columns)
 
 
-def build_pipeline(classifier: str, class_weight: str | None, settings: dict, features: str = EMBEDDING) -> Pipeline:
+def build_pipeline(
+    classifier: str,
+    class_weight: str | None,
+    settings: dict,
+    features: str = EMBEDDING,
+    seed: int = SEED,
+    n_trees: int = N_TREES,
+) -> Pipeline:
     if features != EMBEDDING:
         steps = [("preprocess", metadata_preprocessor(classifier, features))]
     elif classifier == LOGISTIC_REGRESSION:
         steps = [("scaler", StandardScaler())]
     else:
         steps = []
-    return Pipeline([*steps, ("classifier", build_model(classifier, class_weight, settings))])
+    return Pipeline([*steps, ("classifier", build_model(classifier, class_weight, settings, seed, n_trees))])
 
 
 def fit(pipeline: Pipeline, features: np.ndarray | pd.DataFrame, labels: np.ndarray) -> dict:
@@ -524,21 +567,457 @@ def run_tune(images: pd.DataFrame) -> None:
     print(f"Wrote {SELECTED_PATH.relative_to(REPO_ROOT).as_posix()}")
 
 
+def ratio(numerator: np.ndarray, denominator: np.ndarray, empty: float) -> np.ndarray:
+    return np.divide(numerator, denominator, out=np.full(numerator.shape, empty), where=denominator > 0)
+
+
+def weighted_roc_auc(truth: np.ndarray, score: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """ROC AUC for each row of image weights; tied scores count half, as in roc_auc_score with sample_weight."""
+    order = np.argsort(score, kind="stable")
+    ordered = score[order]
+    level_ends = np.flatnonzero(np.append(ordered[1:] != ordered[:-1], True))
+    sorted_weights = weights[:, order]
+    positive = truth[order]
+    pos = np.diff(np.cumsum(sorted_weights * positive, axis=1)[:, level_ends], axis=1, prepend=0)
+    neg = np.diff(np.cumsum(sorted_weights * ~positive, axis=1)[:, level_ends], axis=1, prepend=0)
+    neg_below = np.cumsum(neg, axis=1) - neg
+    pairs = (pos * (neg_below + 0.5 * neg)).sum(axis=1)
+    return ratio(pairs, pos.sum(axis=1) * neg.sum(axis=1), np.nan)
+
+
+def weighted_metrics(truth: np.ndarray, score: np.ndarray, weights: np.ndarray) -> dict[str, np.ndarray]:
+    """Metrics and counts for each row of image weights (draws x images)."""
+    truth = truth.astype(bool)
+    predicted = score >= THRESHOLD
+    tp = weights @ (truth & predicted).astype(float)
+    fp = weights @ (~truth & predicted).astype(float)
+    fn = weights @ (truth & ~predicted).astype(float)
+    tn = weights @ (~truth & ~predicted).astype(float)
+    sensitivity = ratio(tp, tp + fn, np.nan)
+    specificity = ratio(tn, tn + fp, np.nan)
+    f1_malignant = ratio(2 * tp, 2 * tp + fp + fn, 0.0)
+    f1_benign = ratio(2 * tn, 2 * tn + fn + fp, 0.0)
+    return {
+        "accuracy": ratio(tp + tn, tp + tn + fp + fn, np.nan),
+        "balanced_accuracy": (sensitivity + specificity) / 2,
+        "macro_f1": (f1_malignant + f1_benign) / 2,
+        "sensitivity": sensitivity,
+        "specificity": specificity,
+        "roc_auc": weighted_roc_auc(truth, score, weights),
+        "tn": tn,
+        "fp": fp,
+        "fn": fn,
+        "tp": tp,
+    }
+
+
+def point_metrics(truth: np.ndarray, score: np.ndarray) -> dict[str, float | int]:
+    values = weighted_metrics(truth, score, np.ones((1, len(truth))))
+    return {
+        **{metric: float(values[metric][0]) for metric in METRICS},
+        **{count: int(values[count][0]) for count in COUNTS},
+    }
+
+
+def bootstrap_weights(units: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Image weights (draws x images): how often the unit of each image was drawn."""
+    codes, unique_units = pd.factorize(units)
+    n_units = len(unique_units)
+    drawn = rng.integers(0, n_units, size=(N_DRAWS, n_units)) + n_units * np.arange(N_DRAWS)[:, None]
+    counts = np.bincount(drawn.ravel(), minlength=N_DRAWS * n_units).reshape(N_DRAWS, n_units)
+    return counts[:, codes].astype(float)
+
+
+def evaluated_sources(setup: dict, split: str) -> list[str]:
+    return setup["test_sources"] if split == TEST_SPLIT else setup["train_sources"]
+
+
+def source_rows(images: pd.DataFrame, split: str) -> dict[str, np.ndarray]:
+    """Evaluated image rows per source: the same for every setup that evaluates the source."""
+    return {
+        source: np.flatnonzero(((images["source"] == source) & (images["split"] == split)).to_numpy())
+        for source in SOURCES
+    }
+
+
+def evaluated_rows(setup: dict, split: str, rows_by_source: dict[str, np.ndarray]) -> np.ndarray:
+    return np.sort(np.concatenate([rows_by_source[source] for source in evaluated_sources(setup, split)]))
+
+
+def predicted_rows(images: pd.DataFrame, setup: dict, evaluated: np.ndarray) -> np.ndarray:
+    if setup["name"] not in EXTRA_SETUPS:
+        return evaluated
+    return np.union1d(evaluated, np.flatnonzero((images["source"] == EXTRA_SOURCE).to_numpy()))
+
+
+def check_units(images: pd.DataFrame, rows_by_source: dict[str, np.ndarray]) -> None:
+    for source, rows in rows_by_source.items():
+        units = images.loc[rows, UNIT_COLUMNS[source]]
+        missing = images.loc[rows[units.isna().to_numpy()], "image_id"]
+        require(missing.empty, f"{source}: {len(missing)} images have no {UNIT_COLUMNS[source]}: {examples(missing)}")
+
+
+def load_selected_versions(setups: dict[str, dict]) -> list[dict]:
+    """The selected tuning try of every series, with its settings."""
+    # Only empty cells are missing, so the model name "none" stays a string.
+    selected = pd.read_csv(SELECTED_PATH, keep_default_na=False, na_values=[""])
+    expected = {tuple(part.values()) for part in tuning_series(setups)}
+    found = [tuple(row) for row in selected[SERIES_KEYS].itertuples(index=False)]
+    require(
+        len(found) == len(expected) and set(found) == expected,
+        f"{SELECTED_PATH.name} does not hold exactly one row for each of the {len(expected)} series",
+    )
+    versions = []
+    for row in selected.to_dict("records"):
+        if row["classifier"] == LOGISTIC_REGRESSION:
+            settings = {"alpha": float(row["alpha"])}
+        else:
+            settings = {"max_features": float(row["max_features"]), "min_samples_leaf": int(row["min_samples_leaf"])}
+        versions.append({**{key: row[key] for key in SERIES_KEYS}, "settings": settings})
+    return versions
+
+
+def version_name(version: dict) -> str:
+    parts = [CLASSIFIER_CODES[version["classifier"]], version["features"]]
+    if version["model"] != NO_MODEL:
+        parts.append(version["model"])
+    return "-".join(parts)
+
+
+def vote_scores(split: str, model: str, setup_name: str) -> pd.Series:
+    """Share of malignant labels among the first VOTE_K returned lesions, per query image."""
+    results = pd.read_parquet(VECTORS_DIR / f"search_{split}_{model}_{setup_name}.parquet")
+    label = results[results["search"] == "label"]
+    malignant = np.array([np.asarray(labels[:VOTE_K]) == POSITIVE_LABEL for labels in label["labels"]])
+    return pd.Series(malignant.mean(axis=1), index=label["query_image_id"].to_numpy())
+
+
+def check_votes(
+    images: pd.DataFrame, setups: dict[str, dict], split: str, rows_by_source: dict[str, np.ndarray]
+) -> dict[tuple[str, str], pd.Series]:
+    """Vote scores per embedding model and setup, indexed by image row, checked against the A3 results."""
+    reference = pd.read_csv(RESULTS_DIR / f"A3_search_vote_{split}.csv")
+    labels = images["label"].to_numpy()
+    votes = {}
+    for model in sorted(MODELS):
+        for name, setup in setups.items():
+            evaluated = evaluated_rows(setup, split, rows_by_source)
+            image_ids = images.loc[evaluated, "image_id"]
+            scores = vote_scores(split, model, name)
+            require(
+                len(scores) == len(image_ids) and set(scores.index) == set(image_ids),
+                f"vote {model} {name}: the query images differ from the evaluated images",
+            )
+            votes[model, name] = pd.Series(scores.loc[image_ids].to_numpy(), index=evaluated)
+
+            for source in evaluated_sources(setup, split):
+                rows = rows_by_source[source]
+                stored = reference[
+                    (reference["model"] == model)
+                    & (reference["setup"] == name)
+                    & (reference["k"] == VOTE_K)
+                    & (reference["query_source"] == source)
+                ]
+                require(len(stored) == 1, f"vote {model} {name} {source}: expected one A3 row for k={VOTE_K}")
+                stored = stored.iloc[0]
+                computed = point_metrics(labels[rows], votes[model, name].loc[rows].to_numpy())
+                differing = [
+                    metric
+                    for metric in VOTE_CHECKED
+                    if not (
+                        (np.isnan(stored[metric]) and np.isnan(computed[metric]))
+                        or abs(stored[metric] - computed[metric]) <= VOTE_TOLERANCE
+                    )
+                ]
+                require(stored["queries"] == len(rows), f"vote {model} {name} {source}: query count differs from A3")
+                require(not differing, f"vote {model} {name} {source}: differs from A3 in {', '.join(differing)}")
+    return votes
+
+
+def find_complete_run(runs_dir: Path, name: str, setup_name: str) -> Path | None:
+    # The timestamp starts with a digit, so setup ham does not match ham_bcn or ham_pad.
+    folders = [
+        folder
+        for folder in runs_dir.glob(f"SkinLesion_{name}_{setup_name}_[0-9]*")
+        if (folder / PREDICTIONS_FILE).exists()
+    ]
+    require(len(folders) <= 1, f"more than one complete run folder for {name} {setup_name}")
+    return folders[0] if folders else None
+
+
+def run_config(version: dict, split: str, n_trees: int) -> dict:
+    return {
+        "version": {key: version[key] for key in SERIES_KEYS},
+        "settings": version["settings"],
+        "seeds": EVALUATION_SEEDS,
+        "split": split,
+        "n_trees": n_trees if version["classifier"] == RANDOM_FOREST else None,
+        "class_weight": TUNING_CLASS_WEIGHT,
+        "threshold": THRESHOLD,
+        "software": {
+            "python": platform.python_version(),
+            "numpy": np.__version__,
+            "pandas": pd.__version__,
+            "scikit-learn": sklearn.__version__,
+        },
+    }
+
+
+def check_run_config(folder: Path, expected: dict) -> None:
+    stored = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+    differing = [key for key in CHECKED_CONFIG if stored.get(key) != expected[key]]
+    require(not differing, f"{folder.name}: config.json differs in {', '.join(differing)}")
+
+
+def train_version(
+    data: TuningData,
+    version: dict,
+    config: dict,
+    n_trees: int,
+    folder: Path,
+    predicted: np.ndarray,
+    evaluated: np.ndarray,
+) -> None:
+    """Train one version for every seed; predictions.csv is written last and marks the folder as complete."""
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text(
+        json.dumps({**config, "created": datetime.now().isoformat(timespec="seconds")}, indent=2), encoding="utf-8"
+    )
+    features = data.features(version)
+    train = data.split_rows(version, "train")
+    log = [
+        f"{folder.name}",
+        f"train images {len(train)}, predicted images {len(predicted)}, evaluated images {len(evaluated)}",
+    ]
+    probabilities = {}
+    for seed in EVALUATION_SEEDS:
+        pipeline = build_pipeline(
+            version["classifier"], TUNING_CLASS_WEIGHT, version["settings"], version["features"], seed, n_trees
+        )
+        result = fit(pipeline, take(features, train), data.labels[train])
+        probabilities[f"probability_seed_{seed}"] = malignant_probability(pipeline, take(features, predicted))
+        if seed == EVALUATION_SEEDS[0]:
+            joblib.dump(pipeline, folder / f"model_seed{seed}.joblib", compress=3)
+        log.append(f"seed {seed}: fit {result['fit_seconds']:.1f} s, converged {result['converged']}")
+    (folder / "log.txt").write_text("\n".join(log) + "\n", encoding="utf-8")
+
+    predictions = data.images.loc[predicted, ["image_id", "source", "split", "label"]].assign(
+        evaluated=np.isin(predicted, evaluated), **probabilities
+    )
+    part = folder / f"{PREDICTIONS_FILE}.part"
+    predictions.to_csv(part, index=False)
+    part.replace(folder / PREDICTIONS_FILE)
+
+
+def load_predictions(folder: Path, images: pd.DataFrame, evaluated: np.ndarray) -> pd.DataFrame:
+    """Probabilities per seed of the evaluated images, indexed by image row."""
+    predictions = pd.read_csv(folder / PREDICTIONS_FILE)
+    scored = predictions[predictions["evaluated"]]
+    require(
+        scored["image_id"].tolist() == images.loc[evaluated, "image_id"].tolist(),
+        f"{folder.name}: the evaluated images in {PREDICTIONS_FILE} differ from the expected ones",
+    )
+    columns = [f"probability_seed_{seed}" for seed in EVALUATION_SEEDS]
+    return pd.DataFrame(scored[columns].to_numpy(), index=evaluated, columns=columns)
+
+
+def result_keys(method: str, features: str, model: str, setup: dict, source: str) -> dict:
+    return {
+        "method": method,
+        "features": features,
+        "model": model,
+        "setup": setup["name"],
+        "test_source": source,
+        "source_in_training": source in setup["train_sources"],
+    }
+
+
+def evaluate_method(
+    keys: dict, truth: np.ndarray, scores: np.ndarray, seeds: list[int | None], weights: np.ndarray
+) -> dict:
+    """Seed rows, summary rows, seed-averaged bootstrap metrics and mean metrics of one method on one source."""
+    points = [point_metrics(truth, score) for score in scores]
+    draws = [weighted_metrics(truth, score, weights) for score in scores]
+    bootstrap = {metric: np.mean([draw[metric] for draw in draws], axis=0) for metric in METRICS}
+    means = {metric: float(np.mean([point[metric] for point in points])) for metric in METRICS}
+    summary = []
+    for metric in METRICS:
+        low, high = np.percentile(bootstrap[metric], CI_PERCENTILES)
+        std = float(np.std([point[metric] for point in points], ddof=1)) if len(points) > 1 else None
+        summary.append(
+            {
+                **keys,
+                "images": len(truth),
+                "metric": metric,
+                "mean": means[metric],
+                "std": std,
+                "ci_low": low,
+                "ci_high": high,
+            }
+        )
+    return {
+        "seeds": [{**keys, "seed": seed, "images": len(truth), **point} for seed, point in zip(seeds, points)],
+        "summary": summary,
+        "bootstrap": bootstrap,
+        "means": means,
+    }
+
+
+def vote_comparison(keys: dict, images: int, classifier: dict, vote: dict) -> list[dict]:
+    rows = []
+    for metric in METRICS:
+        low, high = np.percentile(classifier["bootstrap"][metric] - vote["bootstrap"][metric], CI_PERCENTILES)
+        rows.append(
+            {
+                **keys,
+                "images": images,
+                "main_comparison": keys["method"] == LOGISTIC_REGRESSION and keys["features"] == EMBEDDING,
+                "metric": metric,
+                "classifier": classifier["means"][metric],
+                "vote": vote["means"][metric],
+                "difference": classifier["means"][metric] - vote["means"][metric],
+                "ci_low": low,
+                "ci_high": high,
+                "ci_excludes_zero": bool(low > 0 or high < 0),
+            }
+        )
+    return rows
+
+
+def run_evaluate(split: str, n_trees: int) -> None:
+    results_dir = EVALUATION_DIRS[split] / "results"
+    runs_dir = EVALUATION_DIRS[split] / "runs"
+    seeds_path = results_dir / SEEDS_FILE
+    require(split != TEST_SPLIT or not seeds_path.exists(), f"{seeds_path} exists: the test set is used only once")
+
+    # 1. Checks
+    images = load_images(EVALUATION_SPLITS[split])
+    print_counts(images)
+    data = TuningData(images)
+    setups = data.setups
+    versions = load_selected_versions(setups)
+    rows_by_source = source_rows(images, split)
+    check_units(images, rows_by_source)
+    votes = check_votes(images, setups, split, rows_by_source)
+    print(f"\nVote check passed: {len(votes)} model and setup combinations match A3 for k={VOTE_K}")
+
+    runs = []
+    for version in versions:
+        config = run_config(version, split, n_trees)
+        folder = find_complete_run(runs_dir, version_name(version), version["setup"])
+        if folder is not None:
+            check_run_config(folder, config)
+        runs.append((version, config, folder))
+
+    # 2. Train and save all versions
+    print()
+    for position, (version, config, folder) in enumerate(runs, start=1):
+        setup = setups[version["setup"]]
+        name = f"{version_name(version)} {version['setup']}"
+        if folder is not None:
+            print(f"{position}/{len(runs)} {name}: complete in {folder.name}", flush=True)
+            continue
+        evaluated = evaluated_rows(setup, split, rows_by_source)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        folder = runs_dir / f"SkinLesion_{version_name(version)}_{version['setup']}_{stamp}"
+        start = time.perf_counter()
+        train_version(data, version, config, n_trees, folder, predicted_rows(images, setup, evaluated), evaluated)
+        print(f"{position}/{len(runs)} {name}: {time.perf_counter() - start:.0f} s", flush=True)
+    folders = [find_complete_run(runs_dir, version_name(version), version["setup"]) for version, _, _ in runs]
+
+    # 3. Metrics from the saved predictions
+    rng = np.random.default_rng(BOOTSTRAP_SEED)
+    weights = {
+        source: bootstrap_weights(images.loc[rows, UNIT_COLUMNS[source]].to_numpy(), rng)
+        for source, rows in rows_by_source.items()
+    }
+    labels = data.labels
+    seed_rows, summary_rows, vs_vote_rows = [], [], []
+    vote_results = {}
+    for name, setup in setups.items():
+        train = setup_rows(images, setup, "train")
+        most_common = float(labels[train].mean() > 0.5)
+        for source in evaluated_sources(setup, split):
+            rows = rows_by_source[source]
+            keys = result_keys(MOST_COMMON_CLASS, NO_MODEL, NO_MODEL, setup, source)
+            score = np.full((1, len(rows)), most_common)
+            results = [evaluate_method(keys, labels[rows], score, [None], weights[source])]
+            for model in sorted(MODELS):
+                keys = result_keys(VOTE, EMBEDDING, model, setup, source)
+                score = votes[model, name].loc[rows].to_numpy()[None, :]
+                vote_results[model, name, source] = evaluate_method(keys, labels[rows], score, [None], weights[source])
+                results.append(vote_results[model, name, source])
+            for result in results:
+                seed_rows += result["seeds"]
+                summary_rows += result["summary"]
+
+    for version, folder in zip(versions, folders):
+        setup = setups[version["setup"]]
+        probabilities = load_predictions(folder, images, evaluated_rows(setup, split, rows_by_source))
+        for source in evaluated_sources(setup, split):
+            rows = rows_by_source[source]
+            keys = result_keys(version["classifier"], version["features"], version["model"], setup, source)
+            scores = probabilities.loc[rows].to_numpy().T
+            result = evaluate_method(keys, labels[rows], scores, EVALUATION_SEEDS, weights[source])
+            seed_rows += result["seeds"]
+            summary_rows += result["summary"]
+            if version["features"] != METADATA:
+                vote = vote_results[version["model"], version["setup"], source]
+                vs_vote_rows += vote_comparison(keys, len(rows), result, vote)
+
+    # 4. Result files
+    results_dir.mkdir(parents=True, exist_ok=True)
+    seeds = pd.DataFrame(seed_rows)[[*RESULT_KEYS, "seed", "images", *METRICS, *COUNTS]]
+    outputs = {seeds_path: seeds, results_dir / SUMMARY_FILE: summary_rows, results_dir / VS_VOTE_FILE: vs_vote_rows}
+    for path, rows in outputs.items():
+        save_rows(rows, path)
+
+    vs_vote = pd.DataFrame(vs_vote_rows)
+    main = vs_vote[vs_vote["main_comparison"] & (vs_vote["metric"] == "balanced_accuracy")]
+    shown = [
+        "setup", "model", "test_source", "source_in_training", "classifier", "vote", "difference", "ci_low", "ci_high"
+    ]
+    table = main[shown].rename(
+        columns={"classifier": "classifier_balanced_accuracy", "vote": "vote_balanced_accuracy"}
+    )
+    print("\nMain comparison: balanced accuracy of Logistic Regression on embeddings against the vote")
+    print(table.round(4).to_string(index=False))
+    print()
+    for path in outputs:
+        print(f"Wrote {path.relative_to(REPO_ROOT).as_posix()}")
+    print(f"Run folders in {runs_dir.relative_to(REPO_ROOT).as_posix()}")
+
+
 COMMANDS = {"timing": run_timing, "class-weight": run_class_weight, "tune": run_tune}
+EVALUATE = "evaluate"
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=list(COMMANDS))
-    return parser.parse_args()
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in COMMANDS:
+        commands.add_parser(name)
+    evaluate = commands.add_parser(EVALUATE)
+    evaluate.add_argument("--split", required=True, choices=list(EVALUATION_SPLITS))
+    evaluate.add_argument("--trees", type=int, help="number of trees for a quick rehearsal, only with --split val")
+    args = parser.parse_args()
+    if args.command == EVALUATE and args.trees is not None:
+        if args.split == TEST_SPLIT:
+            parser.error("--trees is only allowed with --split val")
+        if args.trees < 1:
+            parser.error("--trees must be at least 1")
+    return args
 
 
 def main() -> None:
     args = parse_args()
     start = time.perf_counter()
-    images = load_images()
-    print_counts(images)
-    COMMANDS[args.command](images)
+    if args.command == EVALUATE:
+        run_evaluate(args.split, N_TREES if args.trees is None else args.trees)
+    else:
+        images = load_images()
+        print_counts(images)
+        COMMANDS[args.command](images)
     print(f"\nRun time: {time.perf_counter() - start:.0f} s")
 
 
